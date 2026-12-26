@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dribble tracking test</title>
+<meta name="claude:search" content="A camera test page for a ball dribbling game. Choose a camera, tap the ball to pick its colour, and a ring follows the ball while the page shows frame rate and processing time. Blue sports-pitch look with a live camera picture and a side panel. Also known as a ball tracker or colour tracker.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{color-scheme:dark;--pitch:#1450a3;--deep:#0a2f66;--night:#061a38;--ball:#e4f222;--mark:#ff2f8e;--ink:#fff;--soft:#c9dbf5}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--night);color:var(--ink);font:16px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-text-size-adjust:100%}
+#app{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) 232px}
+#stage{position:relative;overflow:hidden;touch-action:manipulation;cursor:crosshair;-webkit-user-select:none;user-select:none}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%}
+#stage video{object-fit:contain}
+#stage canvas{pointer-events:none}
+.mirror video{transform:scaleX(-1)}
+#msg{position:absolute;left:50%;top:calc(12px + env(safe-area-inset-top));transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:8px 14px;border-radius:8px;background:var(--deep);font-weight:600;text-align:center;pointer-events:none}
+#panel{background:var(--pitch);padding:12px calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) 14px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+#fps{display:flex;align-items:baseline;gap:8px}
+#fps b{font-size:52px;line-height:.95;font-weight:800;font-variant-numeric:tabular-nums}
+dl{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin:0;font-size:14px}
+dt{color:var(--soft)}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+label{display:block;font-size:14px;color:var(--soft)}
+select,button{font:inherit;font-size:16px;min-height:44px;width:100%;border-radius:8px;border:0;padding:0 12px;color:var(--ink);background:var(--deep)}
+button{font-weight:600;cursor:pointer}
+button[aria-pressed=true]{background:var(--ball);color:#1b2400}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+input[type=range]{width:100%;height:36px;margin:0;accent-color:var(--ball)}
+#picked{display:flex;align-items:center;gap:10px;font-size:14px}
+#swatch{flex:none;width:32px;height:32px;border-radius:50%;border:2px solid #fff;background:var(--deep)}
+#intro{position:fixed;inset:0;z-index:2;display:grid;place-content:center;justify-items:center;gap:16px;padding:24px;text-align:center;background:var(--pitch);overflow:auto}
+#intro::before{content:"";width:clamp(56px,20vh,130px);aspect-ratio:1;border-radius:50%;background:var(--ball);box-shadow:0 0 0 10px var(--pitch),0 0 0 14px var(--mark)}
+h1{font-size:clamp(30px,6vw,46px);line-height:1.05;margin:8px 0 0}
+#intro p{margin:0;max-width:46ch}
+#start{width:auto;min-width:220px;background:var(--ball);color:#1b2400;font-size:18px;min-height:52px}
+#error{background:var(--deep);padding:10px 14px;border-radius:8px}
+#exit{position:absolute;right:calc(12px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));width:auto;opacity:.75}
+.ballonly #app{grid-template-columns:minmax(0,1fr)}
+.ballonly #panel{display:none}
+.ballonly #stage{cursor:default}
+/* Kept rendering, only invisible: a camera video set to display:none can stop delivering frames. */
+.ballonly #stage video{opacity:0}
+@media(orientation:portrait){#app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}#panel{max-height:58vh;padding-left:14px}}
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="stage">
+    <canvas id="overlay"></canvas>
+    <div id="msg" role="status">Starting the camera</div>
+    <button id="exit" type="button" hidden>Back to camera</button>
+  </main>
+  <aside id="panel">
+    <div id="fps"><b id="fpsNum">0</b><span>frames/s</span></div>
+    <dl>
+      <dt>Camera</dt><dd id="sMode">-</dd>
+      <dt>Missed</dt><dd id="sMiss">-</dd>
+      <dt>Tracking</dt><dd id="sWork">-</dd>
+      <dt id="lagLabel" hidden>Delay</dt><dd id="sLag" hidden>-</dd>
+      <dt>Ball seen</dt><dd id="sSeen">-</dd>
+    </dl>
+    <div id="picked"><span id="swatch"></span><span id="pickText">Tap the ball in the picture</span></div>
+    <label>Camera<select id="cam"></select></label>
+    <label>Speed<select id="rate"><option value="60">60 per second</option><option value="30">30 per second</option></select></label>
+    <label>Colour match, strict to loose<input id="tol" type="range" min="2" max="14" step="0.5" value="6"></label>
+    <button id="ballOnly" type="button">Show ball only</button>
+    <button id="matches" type="button" aria-pressed="false">Show matching pixels</button>
+    <button id="mirror" type="button" aria-pressed="true">Mirror picture</button>
+  </aside>
+</div>
+<section id="intro">
+  <h1>Dribble tracking test</h1>
+  <p>Point the camera at the play area, then tap the ball. The picture stays on this device.</p>
+  <p id="error" role="alert" hidden></p>
+  <button id="start" type="button">Start camera</button>
+</section>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const stage = $('stage'), overlay = $('overlay'), octx = overlay.getContext('2d');
+
+/* ---------- Settings, remembered on this device ---------- */
+const KEY = 'dribble-tracking-test';
+const settings = { camera: '', rate: 60, mirror: true, tol: 0.06, ball: null };
+try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
+
+/* ---------- Tracker ----------
+   Works on a small copy of the frame. Colour is compared as each channel's share
+   of the total light, so shadow and exposure changes matter much less. */
+const LONG_SIDE = 480;
+const grab = document.createElement('canvas');
+const gctx = grab.getContext('2d', { willReadFrequently: true });
+let W = 0, H = 0, frame = null, weight = null, seen = null, stack = null;
+
+function readFrame(video) {
+  const k = LONG_SIDE / Math.max(video.videoWidth, video.videoHeight);
+  const w = Math.round(video.videoWidth * k), h = Math.round(video.videoHeight * k);
+  if (w !== W || h !== H) {
+    W = grab.width = w; H = grab.height = h;
+    weight = new Float32Array(w * h); seen = new Uint8Array(w * h); stack = new Int32Array(w * h);
+    track.pos = null;
+  }
+  gctx.drawImage(video, 0, 0, W, H);
+  frame = gctx.getImageData(0, 0, W, H).data;
+}
+
+/* Groups of touching pixels whose colour lies within tol of the ball colour. */
+function findBlobs(ball, tol) {
+  const limit = tol * tol, dark = Math.max(60, ball.light * 0.2);
+  for (let i = 0, p = 0; i < weight.length; i++, p += 4) {
+    const s = frame[p] + frame[p + 1] + frame[p + 2];
+    let w = 0;
+    if (s > dark) {
+      const dr = frame[p] / s - ball.r, dg = frame[p + 1] / s - ball.g, d = dr * dr + dg * dg;
+      if (d < limit) w = 1 - d / limit;
+    }
+    weight[i] = w;
+  }
+  seen.fill(0);
+  const blobs = [];
+  for (let i = 0; i < weight.length; i++) {
+    if (!weight[i] || seen[i]) continue;
+    let top = 0, n = 0, m = 0, sx = 0, sy = 0;
+    stack[top++] = i; seen[i] = 1;
+    while (top) {
+      const j = stack[--top], x = j % W, y = (j - x) / W, w = weight[j];
+      n++; m += w; sx += w * x; sy += w * y;
+      for (let yy = Math.max(0, y - 1); yy <= Math.min(H - 1, y + 1); yy++)
+        for (let xx = Math.max(0, x - 1); xx <= Math.min(W - 1, x + 1); xx++) {
+          const q = yy * W + xx;
+          if (weight[q] && !seen[q]) { seen[q] = 1; stack[top++] = q; }
+        }
+    }
+    if (n >= 4) blobs.push({ n, m, x: sx / m, y: sy / m });
+  }
+  return blobs;
+}
+
+const REACQUIRE_MS = 400;   // after this long unseen, look everywhere again
+const track = { pos: null, vx: 0, vy: 0, at: 0, r: 0 };
+
+function follow(ball, tol, now) {
+  const blobs = findBlobs(ball, tol);
+  const dt = now - track.at, local = track.pos && dt < REACQUIRE_MS;
+  const reach = W * (0.05 + 0.0025 * dt);
+  const px = local ? track.pos.x + track.vx * Math.min(dt, 80) : 0;
+  const py = local ? track.pos.y + track.vy * Math.min(dt, 80) : 0;
+  let best = null, bestScore = 0;
+  for (const b of blobs) {
+    const sizeFit = Math.exp(-(Math.log(b.n / ball.area) ** 2) / 2);
+    let score = Math.sqrt(b.m) * sizeFit;
+    if (local) {
+      const d = Math.hypot(b.x - px, b.y - py);
+      if (d > 2 * reach) continue;
+      score *= Math.exp(-((d / reach) ** 2) / 2);
+    } else if (sizeFit < 0.1) continue;
+    if (score > bestScore) { bestScore = score; best = b; }
+  }
+  if (!best) return false;
+  // The stick can split the ball in two: join pieces that lie within one ball width.
+  const width = 2 * Math.sqrt(ball.area / Math.PI);
+  let m = 0, x = 0, y = 0, n = 0;
+  for (const b of blobs) if (b === best || (b.n < 2 * ball.area && Math.hypot(b.x - best.x, b.y - best.y) < width)) {
+    m += b.m; x += b.m * b.x; y += b.m * b.y; n += b.n;
+  }
+  x /= m; y /= m;
+  if (local && dt > 0) {
+    track.vx = 0.5 * track.vx + 0.5 * (x - track.pos.x) / dt;
+    track.vy = 0.5 * track.vy + 0.5 * (y - track.pos.y) / dt;
+  } else track.vx = track.vy = 0;
+  track.pos = { x, y }; track.at = now; track.r = Math.sqrt(n / Math.PI);
+  return true;
+}
+
+/* Learn the ball from a tap. A finger is less precise than the ball is small, so take
+   the spot near the tap that differs most from what surrounds it. */
+function learnBall(tx, ty) {
+  const share = (x, y) => {
+    let r = 0, g = 0, b = 0, c = 0;
+    for (let yy = Math.max(0, y - 1); yy <= Math.min(H - 1, y + 1); yy++)
+      for (let xx = Math.max(0, x - 1); xx <= Math.min(W - 1, x + 1); xx++) {
+        const p = (yy * W + xx) * 4; r += frame[p]; g += frame[p + 1]; b += frame[p + 2]; c++;
+      }
+    const s = r + g + b || 1;
+    return { r: r / s, g: g / s, light: s / c, rgb: [r / c, g / c, b / c].map(Math.round), x, y };
+  };
+  const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+  const median = a => a.sort((p, q) => p - q)[a.length >> 1];
+  const ring = [];
+  for (let a = 0; a < 48; a++) for (const d of [24, 34]) {
+    const x = Math.round(tx + d * Math.cos(a * Math.PI / 24)), y = Math.round(ty + d * Math.sin(a * Math.PI / 24));
+    if (inside(x, y)) ring.push(share(x, y));
+  }
+  const back = { r: median(ring.map(c => c.r)), g: median(ring.map(c => c.g)) };
+  let best = null, bestScore = 0;
+  for (let y = Math.round(ty) - 10; y <= ty + 10; y++) for (let x = Math.round(tx) - 10; x <= tx + 10; x++) {
+    const d = Math.hypot(x - tx, y - ty);
+    if (d > 10 || !inside(x, y)) continue;
+    const c = share(x, y);
+    if (c.light < 90) continue;
+    const score = Math.hypot(c.r - back.r, c.g - back.g) * (1 - d / 25);
+    if (score > bestScore) { bestScore = score; best = c; }
+  }
+  if (!best || bestScore < 0.03) return null;
+  // Loosest match that neither spills into the floor nor lights up the rest of the room.
+  const at = tol => {
+    const blobs = findBlobs(best, tol);
+    const own = blobs.reduce((a, b) => {
+      const d = Math.hypot(b.x - best.x, b.y - best.y); return d < 60 && (!a || d < a.d) ? { d, n: b.n } : a;
+    }, null);
+    return own && { n: own.n, rest: blobs.reduce((s, b) => s + b.n, 0) - own.n };
+  };
+  const base = at(0.04) || at(0.06);
+  if (!base) return null;
+  let tol = 0.04, area = base.n;
+  for (let t = 0.1; t > 0.04; t -= 0.01) {
+    const f = at(t);
+    if (f && f.n < 2.5 * base.n && f.rest < 0.5 * f.n) { tol = t; area = f.n; break; }
+  }
+  return { ball: { r: best.r, g: best.g, light: best.light, rgb: best.rgb, area }, tol, at: { x: best.x, y: best.y } };
+}
+
+/* ---------- Camera ---------- */
+let video = null, stream = null, starting = false;
+
+/* iOS names cameras in the phone's language; English and Dutch are recognised. */
+const lens = label => ({
+  front: /front|voor|facetime/i.test(label),
+  back: /back|rear|achter/i.test(label),
+  combined: /dual|triple|dubbel|drie/i.test(label),
+  ultra: /ultra/i.test(label),
+  tele: /tele/i.test(label),
+  virtual: /desk view|bureau/i.test(label)
+});
+const lensRank = label => {
+  const l = lens(label);
+  return (l.back ? 0 : 10) + (l.virtual ? 6 : l.combined ? 5 : l.tele ? 3 : l.ultra ? 1 : 0);
+};
+
+async function openStream(pick) {
+  const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+  const attempts = settings.rate === 60
+    ? [{ ...size, frameRate: { min: 50, ideal: 60 } }, { ...size, frameRate: { ideal: 60 } }]
+    : [{ ...size, frameRate: { ideal: 30, max: 30 } }, size];
+  let last;
+  for (const a of attempts) {
+    try { return await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...a, ...pick } }); }
+    catch (e) { last = e; if (e.name !== 'OverconstrainedError') throw e; }
+  }
+  throw last;
+}
+const stopStream = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; };
+
+async function start(deviceId) {
+  if (starting) return;
+  starting = true;
+  say('Starting the camera');
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'NoCameraApi' });
+    stopStream();
+    stream = await openStream(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } });
+    // Names are only given after permission, so the first pick may need correcting.
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
+      .sort((a, b) => lensRank(a.label) - lensRank(b.label));
+    const current = () => stream.getVideoTracks()[0].getSettings().deviceId;
+    if (!deviceId) {
+      const known = cams.find(c => c.label && c.label === settings.camera);
+      const back = cams.find(c => { const l = lens(c.label); return l.back && !l.combined && !l.virtual; });
+      const want = known || back;
+      if (want && want.deviceId !== current()) {
+        stopStream();
+        stream = await openStream({ deviceId: { exact: want.deviceId } });
+      }
+    }
+    $('cam').replaceChildren(...cams.map((c, i) => {
+      const l = lens(c.label), name = c.label || 'Camera ' + (i + 1);
+      return new Option(l.combined ? name + ' (switches lenses)' : name, c.deviceId);
+    }));
+    $('cam').value = current();
+    await attach();
+    $('intro').hidden = true;
+    track.pos = null; resetStats();
+    say(settings.ball ? '' : 'Tap the ball in the picture');
+    keepAwake();
+  } catch (e) { stopStream(); fail(e); }
+  finally { starting = false; }
+}
+
+/* A fresh video element per stream: iOS 27 draws a second stream in a reused one at the wrong size. */
+async function attach() {
+  video?.remove();
+  const v = video = document.createElement('video');
+  v.muted = v.playsInline = v.autoplay = true;
+  v.setAttribute('playsinline', '');
+  v.srcObject = stream;
+  stage.prepend(v);
+  await v.play();
+  if (v.requestVideoFrameCallback) {
+    const tick = (now, meta) => { if (v !== video) return; v.requestVideoFrameCallback(tick); onFrame(now, meta); };
+    v.requestVideoFrameCallback(tick);
+  } else {
+    let t = -1;
+    const tick = now => { if (v !== video) return; requestAnimationFrame(tick); if (v.currentTime !== t) { t = v.currentTime; onFrame(now, {}); } };
+    requestAnimationFrame(tick);
+  }
+}
+
+function fail(e) {
+  const text = {
+    NotAllowedError: 'The camera is blocked here. Allow it when asked and press Start again. In the Claude app it cannot work: open this page in Safari.',
+    NotFoundError: 'No camera was found on this device.',
+    NotReadableError: 'Another app is using the camera. Close it and press Start again.',
+    OverconstrainedError: 'That camera cannot run at these settings. Press Start to go back to the main camera.',
+    NoCameraApi: 'This browser gives no camera access here. The page has to be opened over https.'
+  }[e.name] || 'The camera did not start (' + (e.message || e.name) + ').';
+  if (e.name === 'OverconstrainedError') { settings.camera = ''; save(); }
+  $('error').textContent = text; $('error').hidden = false; $('intro').hidden = false;
+  setBallOnly(false);
+}
+
+let wakeLock = null;
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !stream) return;
+  keepAwake();
+  if (stream.getVideoTracks()[0].readyState === 'ended') start($('cam').value);
+  else video.play().catch(() => {});
+});
+
+/* ---------- Each camera frame ---------- */
+const stats = {};
+function resetStats() { Object.assign(stats, { since: performance.now(), frames: 0, first: null, last: null, work: 0, lag: 0, lagN: 0, hits: 0 }); }
+resetStats();
+let pendingTap = null;
+
+function onFrame(now, meta) {
+  if (!video.videoWidth) return;
+  const t0 = performance.now();
+  readFrame(video);
+  if (pendingTap) { learn(pendingTap); pendingTap = null; }
+  const hit = settings.ball ? follow(settings.ball, settings.tol, now) : false;
+  draw(now);
+  const t1 = performance.now();
+  stats.frames++; stats.work += t1 - t0; stats.hits += hit;
+  if (meta.presentedFrames) { stats.first ??= meta.presentedFrames; stats.last = meta.presentedFrames; }
+  if (meta.captureTime) { stats.lag += t1 - meta.captureTime; stats.lagN++; }
+  if (t1 - stats.since >= 1000) showStats(t1);
+}
+
+function showStats(now) {
+  const s = stats, set = stream?.getVideoTracks()[0]?.getSettings() || {};
+  $('fpsNum').textContent = Math.round(s.frames * 1000 / (now - s.since));
+  $('sMode').textContent = video.videoWidth + '×' + video.videoHeight + (set.frameRate ? ' @ ' + Math.round(set.frameRate) : '');
+  $('sMiss').textContent = s.last === null ? 'not reported' : Math.max(0, s.last - s.first + 1 - s.frames);
+  $('sWork').textContent = (s.work / s.frames).toFixed(1) + ' ms';
+  $('lagLabel').hidden = $('sLag').hidden = !s.lagN;
+  if (s.lagN) $('sLag').textContent = Math.round(s.lag / s.lagN) + ' ms';
+  $('sSeen').textContent = settings.ball ? Math.round(100 * s.hits / s.frames) + '%' : '-';
+  resetStats();
+}
+
+/* ---------- Drawing ---------- */
+const HOLD_MS = 600;        // keep showing the last spot through a short loss
+let ballOnly = false, showMatches = false;
+const matchCanvas = document.createElement('canvas');
+
+/* Where the picture sits inside the stage (it is letterboxed). */
+function box() {
+  const cw = stage.clientWidth, ch = stage.clientHeight, k = Math.min(cw / W, ch / H);
+  return { k, x: (cw - W * k) / 2, y: (ch - H * k) / 2 };
+}
+const flip = x => settings.mirror ? W - x : x;
+
+function draw(now) {
+  const dpr = Math.min(2, devicePixelRatio || 1), cw = stage.clientWidth, ch = stage.clientHeight;
+  if (overlay.width !== Math.round(cw * dpr) || overlay.height !== Math.round(ch * dpr)) {
+    overlay.width = Math.round(cw * dpr); overlay.height = Math.round(ch * dpr);
+  }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, cw, ch);
+  const b = box();
+  if (showMatches && settings.ball && !ballOnly) drawMatches(b);
+  if (!track.pos) return;
+  const age = now - track.at;
+  if (age > HOLD_MS) return;
+  octx.globalAlpha = age ? Math.max(0.25, 1 - age / HOLD_MS) : 1;
+  if (ballOnly) {
+    // Left and right follow the real ball across the full screen; height stays at eye level.
+    const r = Math.min(cw, ch) * 0.09;
+    const top = Math.max(...settings.ball.rgb);   // full brightness, so a ball in shade still stands out
+    octx.fillStyle = 'rgb(' + settings.ball.rgb.map(c => Math.round(c * 245 / top)) + ')';
+    octx.beginPath(); octx.arc(flip(track.pos.x + 0.5) / W * cw, ch * 0.42, r, 0, 7); octx.fill();
+  } else {
+    const x = b.x + flip(track.pos.x + 0.5) * b.k, y = b.y + (track.pos.y + 0.5) * b.k, r = Math.max(14, track.r * b.k + 8);
+    octx.lineWidth = 8; octx.strokeStyle = '#fff'; octx.beginPath(); octx.arc(x, y, r, 0, 7); octx.stroke();
+    octx.lineWidth = 5; octx.strokeStyle = '#ff2f8e'; octx.stroke();
+    octx.fillStyle = '#ff2f8e'; octx.beginPath(); octx.arc(x, y, 4, 0, 7); octx.fill();
+  }
+  octx.globalAlpha = 1;
+}
+function drawMatches(b) {
+  if (matchCanvas.width !== W || matchCanvas.height !== H) { matchCanvas.width = W; matchCanvas.height = H; }
+  const c = matchCanvas.getContext('2d'), img = c.createImageData(W, H), px = new Uint32Array(img.data.buffer);
+  for (let i = 0; i < px.length; i++) px[i] = weight[i] ? 0xffff00ff : 0x99000000;
+  c.putImageData(img, 0, 0);
+  octx.save();
+  octx.imageSmoothingEnabled = false;
+  octx.translate(b.x + (settings.mirror ? W * b.k : 0), b.y); octx.scale(settings.mirror ? -b.k : b.k, b.k);
+  octx.drawImage(matchCanvas, 0, 0);
+  octx.restore();
+}
+
+/* ---------- Controls ---------- */
+function say(text) { $('msg').textContent = text; $('msg').hidden = !text; }
+let msgTimer = 0;
+function learn(tap) {
+  const found = learnBall(tap.x, tap.y);
+  clearTimeout(msgTimer);
+  if (!found) { say('That spot has the same colour as what is around it. Tap right on the ball.'); return; }
+  settings.ball = found.ball; settings.tol = found.tol; save();
+  track.pos = found.at; track.at = performance.now(); track.vx = track.vy = 0;
+  showPicked(); say('Following this colour');
+  msgTimer = setTimeout(() => say(''), 1500);
+}
+function showPicked() {
+  if (settings.ball) { $('swatch').style.background = 'rgb(' + settings.ball.rgb + ')'; $('pickText').textContent = 'Ball colour. Tap the ball to pick again'; }
+  $('tol').value = settings.tol * 100;
+}
+stage.addEventListener('click', e => {
+  if (ballOnly || !W || e.target.closest('button')) return;
+  const r = stage.getBoundingClientRect(), b = box();
+  const x = flip((e.clientX - r.left - b.x) / b.k), y = (e.clientY - r.top - b.y) / b.k;
+  if (x >= 0 && y >= 0 && x < W && y < H) pendingTap = { x, y };
+});
+function setBallOnly(on) {
+  ballOnly = on; document.body.classList.toggle('ballonly', on); $('exit').hidden = !on;
+  if (on) say(settings.ball ? '' : 'Go back and tap the ball first');
+  else if (settings.ball) say('');
+}
+function setMirror(on) { settings.mirror = on; stage.classList.toggle('mirror', on); $('mirror').setAttribute('aria-pressed', on); }
+$('start').onclick = () => { $('error').hidden = true; start(); };
+$('cam').onchange = e => { settings.camera = e.target.selectedOptions[0].text.replace(' (switches lenses)', ''); save(); start(e.target.value); };
+$('rate').onchange = e => { settings.rate = +e.target.value; save(); start($('cam').value); };
+$('tol').oninput = e => { settings.tol = e.target.value / 100; save(); };
+$('ballOnly').onclick = () => setBallOnly(true);
+$('exit').onclick = () => setBallOnly(false);
+$('matches').onclick = e => { showMatches = !showMatches; e.currentTarget.setAttribute('aria-pressed', showMatches); };
+$('mirror').onclick = () => { setMirror(!settings.mirror); save(); };
+$('rate').value = settings.rate; setMirror(settings.mirror); showPicked();
+</script>
+</body>
+</html>

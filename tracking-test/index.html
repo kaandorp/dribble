@@ -104,7 +104,7 @@ function readFrame(video) {
   if (w !== W || h !== H) {
     W = grab.width = w; H = grab.height = h;
     weight = new Float32Array(w * h); seen = new Uint8Array(w * h); stack = new Int32Array(w * h);
-    track.pos = null;
+    track.pos = shown.pos = null;
   }
   gctx.drawImage(video, 0, 0, W, H);
   frame = gctx.getImageData(0, 0, W, H).data;
@@ -143,7 +143,7 @@ function findBlobs(ball, tol) {
 }
 
 const REACQUIRE_MS = 400;   // after this long unseen, look everywhere again
-const track = { pos: null, vx: 0, vy: 0, at: 0, r: 0 };
+const track = { pos: null, vx: 0, vy: 0, at: 0, r: 0, n: 0 };
 
 function follow(ball, tol, now) {
   const blobs = findBlobs(ball, tol);
@@ -174,8 +174,43 @@ function follow(ball, tol, now) {
     track.vx = 0.5 * track.vx + 0.5 * (x - track.pos.x) / dt;
     track.vy = 0.5 * track.vy + 0.5 * (y - track.pos.y) / dt;
   } else track.vx = track.vy = 0;
-  track.pos = { x, y }; track.at = now; track.r = Math.sqrt(n / Math.PI);
+  track.pos = { x, y }; track.at = now; track.n = n; track.r = Math.sqrt(n / Math.PI);
   return true;
+}
+
+/* The position that is drawn. Heavy smoothing while the ball is slow, where shaking shows,
+   and almost none while it is fast, where lag shows (the "one euro" filter). */
+const SMOOTH = { rest: 1.5, perSpeed: 15, speed: 6 };   // cut-offs in Hz; perSpeed is per picture width a second
+const COAST_MS = 80;        // through a shorter loss, keep rolling at the last speed
+const shown = { pos: null, raw: null, vx: 0, vy: 0, at: 0, seenAt: 0, area: 0 };
+function smooth(hit, now) {
+  const step = (now - shown.at) / 1000;
+  shown.at = now;
+  if (!hit) {
+    if (shown.pos && now - shown.seenAt <= COAST_MS) {
+      shown.pos.x = Math.min(W - 1, Math.max(0, shown.pos.x + shown.vx * step));
+      shown.pos.y = Math.min(H - 1, Math.max(0, shown.pos.y + shown.vy * step));
+    }
+    return;
+  }
+  let { x, y } = track.pos;
+  const dt = Math.max(now - shown.seenAt, 4) / 1000;
+  shown.seenAt = now;
+  if (!shown.pos || dt > REACQUIRE_MS / 1000) { shown.pos = { x, y }; shown.vx = shown.vy = 0; shown.area = track.n; }
+  else {
+    // A half-hidden ball has its centre in the wrong place, so lean on where it was heading.
+    const trust = Math.min(1, track.n / (0.6 * shown.area));
+    x += (1 - trust) * (shown.raw.x + shown.vx * dt - x);
+    y += (1 - trust) * (shown.raw.y + shown.vy * dt - y);
+    shown.area += 0.1 * (track.n - shown.area);
+    const blend = hz => 1 - Math.exp(-2 * Math.PI * hz * dt), a = blend(SMOOTH.speed);
+    shown.vx += a * ((x - shown.raw.x) / dt - shown.vx);
+    shown.vy += a * ((y - shown.raw.y) / dt - shown.vy);
+    const k = blend(SMOOTH.rest + SMOOTH.perSpeed * Math.hypot(shown.vx, shown.vy) / Math.max(W, H));
+    shown.pos.x += k * (x - shown.pos.x);
+    shown.pos.y += k * (y - shown.pos.y);
+  }
+  shown.raw = { x, y };
 }
 
 /* Learn the ball from a tap. A finger is less precise than the ball is small, so take
@@ -285,7 +320,7 @@ async function start(deviceId) {
     $('cam').value = current();
     await attach();
     $('intro').hidden = true;
-    track.pos = null; resetStats();
+    track.pos = shown.pos = null; resetStats();
     say(settings.ball ? '' : 'Tap the ball in the picture');
     keepAwake();
   } catch (e) { stopStream(); fail(e); }
@@ -345,6 +380,7 @@ function onFrame(now, meta) {
   readFrame(video);
   if (pendingTap) { learn(pendingTap); pendingTap = null; }
   const hit = settings.ball ? follow(settings.ball, settings.tol, now) : false;
+  smooth(hit, now);
   draw(now);
   const t1 = performance.now();
   stats.frames++; stats.work += t1 - t0; stats.hits += hit;
@@ -386,18 +422,18 @@ function draw(now) {
   octx.clearRect(0, 0, cw, ch);
   const b = box();
   if (showMatches && settings.ball && !ballOnly) drawMatches(b);
-  if (!track.pos) return;
-  const age = now - track.at;
+  if (!shown.pos) return;
+  const age = now - shown.seenAt;
   if (age > HOLD_MS) return;
-  octx.globalAlpha = age ? Math.max(0.25, 1 - age / HOLD_MS) : 1;
+  octx.globalAlpha = age <= COAST_MS ? 1 : Math.max(0.25, 1 - age / HOLD_MS);   // no flicker on a missed frame
   if (ballOnly) {
     // Left and right follow the real ball across the full screen; height stays at eye level.
     const r = Math.min(cw, ch) * 0.09;
     const top = Math.max(...settings.ball.rgb);   // full brightness, so a ball in shade still stands out
     octx.fillStyle = 'rgb(' + settings.ball.rgb.map(c => Math.round(c * 245 / top)) + ')';
-    octx.beginPath(); octx.arc(flip(track.pos.x + 0.5) / W * cw, ch * 0.42, r, 0, 7); octx.fill();
+    octx.beginPath(); octx.arc(flip(shown.pos.x + 0.5) / W * cw, ch * 0.42, r, 0, 7); octx.fill();
   } else {
-    const x = b.x + flip(track.pos.x + 0.5) * b.k, y = b.y + (track.pos.y + 0.5) * b.k, r = Math.max(14, track.r * b.k + 8);
+    const x = b.x + flip(shown.pos.x + 0.5) * b.k, y = b.y + (shown.pos.y + 0.5) * b.k, r = Math.max(14, track.r * b.k + 8);
     octx.lineWidth = 8; octx.strokeStyle = '#fff'; octx.beginPath(); octx.arc(x, y, r, 0, 7); octx.stroke();
     octx.lineWidth = 5; octx.strokeStyle = '#ff2f8e'; octx.stroke();
     octx.fillStyle = '#ff2f8e'; octx.beginPath(); octx.arc(x, y, 4, 0, 7); octx.fill();
@@ -424,7 +460,7 @@ function learn(tap) {
   clearTimeout(msgTimer);
   if (!found) { say('That spot has the same colour as what is around it. Tap right on the ball.'); return; }
   settings.ball = found.ball; settings.tol = found.tol; save();
-  track.pos = found.at; track.at = performance.now(); track.vx = track.vy = 0;
+  shown.pos = null; track.pos = found.at; track.at = performance.now(); track.vx = track.vy = 0;
   showPicked(); say('Following this colour');
   msgTimer = setTimeout(() => say(''), 1500);
 }

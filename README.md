@@ -13,3 +13,14 @@ python3 -m http.server 8000
 ```
 
 Then open http://localhost:8000/tracking-test/.
+
+## Lane runner
+
+`lane-runner/` is the first game. Dribble left and right to steer a runner between three lanes, collect stars and avoid barriers. Start the camera, tap the ball, then hold the ball at the left and right edge of the play area. After that the ball starts each game: hold it in the middle. "Try it without a ball" steers with a finger, mouse or arrow keys.
+
+Open http://localhost:8000/lane-runner/ to try it on a laptop.
+
+## Shared code
+
+- `shared/tracker.js` follows the ball by its colour.
+- `shared/camera.js` opens the camera and holds the iPhone workarounds.

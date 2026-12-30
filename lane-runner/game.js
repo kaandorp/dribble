@@ -11,24 +11,23 @@ function remembered(key, defaults) {
   return { data, save() { try { localStorage.setItem(key, JSON.stringify(data)); } catch {} } };
 }
 const setup = remembered('dribble-tracking-test', { camera: '', rate: 60, mirror: true, tol: 0.06, ball: null });
-const own = remembered('dribble-lane-runner', { speed: 'easy', best: {} });
+const own = remembered('dribble-lane-runner', { speed: 'easy', voice: true, best: {} });
 
 /* ---------- Steps: intro, pick, edges, ready, play, over ---------- */
 let step = 'intro', stepAt = 0, manual = false;
 function go(next) {
   step = next; stepAt = performance.now();
   document.body.dataset.step = next;
-  hold.since = null; hold.part = 0;
   for (const el of $('bar').children) el.hidden = !el.dataset.on.split(' ').includes(next) || (manual && 'cam' in el.dataset);
   $('hud').hidden = next !== 'play' && next !== 'over';
   if (next === 'pick') { showPick(); }
-  if (next === 'edges') { edges = null; edgeStep = { left: null, from: null }; say('Roll the ball to the left edge', 'Hold it still there'); }
+  if (next === 'edges') { edges = null; leftEdge = null; askEdge(); }
   if (next === 'ready') say('Ready?', startHint());
   if (next === 'play') { newGame(); say(''); }
   if (next === 'over') endGame();
 }
 function say(big, small = '') { $('big').textContent = big; $('small').textContent = small; }
-const startHint = () => manual ? 'Tap or press space to start. Steer with your finger, mouse or arrow keys' : 'Hold the ball in the middle to start';
+const startHint = () => manual ? 'Tap or press space to start. Steer with your finger, mouse or arrow keys' : 'Hold the ball in the middle to start, or tap the screen';
 function showPick() {
   $('toEdges').disabled = !setup.data.ball;
   if (setup.data.ball) say('Is the ring on the ball?', 'Press Next. If not, tap the ball in the picture');
@@ -49,32 +48,23 @@ function setSteer(at) {
   }
 }
 
-/* ---------- Edges of the play area ---------- */
-const HOLD_MS = 1000, LOST_MS = 1500;
-let edges = null, edgeStep = null;
-const hold = { x: 0, y: 0, since: null, part: 0 };
-function heldStill(now) {
-  const { x, y } = shown.pos;
-  if (hold.since === null || Math.hypot(x - hold.x, y - hold.y) > 0.025 * W) { hold.x = x; hold.y = y; hold.since = now; }
-  hold.part = clamp((now - hold.since) / HOLD_MS, 0, 1);
-  return hold.part === 1;
+/* ---------- Edges of the play area ----------
+   Someone puts the ball on each edge and confirms with the button. */
+const LOST_MS = 1500;
+let edges = null, leftEdge = null;
+const ballInView = now => !!shown.pos && now - shown.seenAt < 300;
+function askEdge(problem) {
+  const side = leftEdge === null ? 'left' : 'right';
+  say('Put the ball on the ' + side + ' edge', problem || 'Then press the button');
+  $('confirmEdge').textContent = 'This is the ' + side + ' edge';
 }
-function findEdges(now) {
+function confirmEdge() {
+  if (!ballInView(performance.now())) return;
   const x = shown.pos.x;
-  // The ball may be lying still somewhere already: wait until it has been moved.
-  edgeStep.from ??= x;
-  if (edgeStep.left === null) {
-    if (!edgeStep.moved && Math.abs(x - edgeStep.from) < 0.08 * W) { hold.since = null; hold.part = 0; return; }
-    edgeStep.moved = true;
-    if (!heldStill(now)) return;
-    edgeStep.left = x; hold.since = null; hold.part = 0; sound('star');
-    say('Now to the right edge', 'Hold it still there');
-  } else {
-    if (Math.abs(x - edgeStep.left) < 0.2 * W) { hold.since = null; hold.part = 0; return; }
-    if (!heldStill(now)) return;
-    edges = { left: edgeStep.left, right: x, w: W, h: H };
-    sound('star'); go('ready');
-  }
+  if (leftEdge === null) { leftEdge = x; sound('star'); askEdge(); return; }
+  if (Math.abs(x - leftEdge) < 0.2 * W) { askEdge('That is too close to the left edge. Move the ball further'); return; }
+  edges = { left: leftEdge, right: x, w: W, h: H };
+  sound('star'); go('ready');
 }
 
 /* ---------- Each camera frame ---------- */
@@ -93,10 +83,7 @@ function onFrame(now, meta) {
     if (now - steer.seenAt > 300) steer.seenSince = now;
     steer.seenAt = now;
   }
-  if (shown.pos && now - shown.seenAt <= COAST_MS) {
-    if (step === 'edges') findEdges(now);
-    else if (edges) setSteer((shown.pos.x - edges.left) / (edges.right - edges.left));
-  } else if (step === 'edges') { hold.since = null; hold.part = 0; }
+  if (edges && shown.pos && now - shown.seenAt <= COAST_MS) setSteer((shown.pos.x - edges.left) / (edges.right - edges.left));
   const t1 = performance.now();
   stats.frames++; stats.hits += hit; stats.work += t1 - t0;
   if (meta.captureTime) { stats.lag += t1 - meta.captureTime; stats.lagN++; }
@@ -134,12 +121,12 @@ function addRow() {
   if (Math.random() < 0.85) g.free = (last + 1 + Math.floor(Math.random() * (LANES - 1))) % LANES;
   const others = [0, 1, 2].filter(l => l !== g.free);
   const single = g.free === last ? others[Math.floor(Math.random() * others.length)] : last;
-  g.rows.push({ d: FAR, blocked: Math.random() < 0.5 ? others : [single], star: g.free, judged: false });
+  g.rows.push({ d: FAR, blocked: Math.random() < 0.5 ? others : [single], star: g.free, free: g.free, called: false, judged: false });
 }
 function play(dt, now) {
   const g = game, lost = !manual && now - steer.seenAt > LOST_MS;
   if (lost && !g.waiting) { g.waiting = true; say('Where is the ball?', 'Bring it back into the play area'); }
-  if (g.waiting && !lost && (manual || now - steer.seenSince > 600)) { g.waiting = false; say(''); }
+  if (g.waiting && !lost && (manual || now - steer.seenSince > 600)) { g.waiting = false; say(''); for (const row of g.rows) row.called = false; }
   // Stop at once when the ball is gone, and get going again gently.
   g.flow = g.waiting ? 0 : Math.min(1, g.flow + dt / 1.2);
   dt *= g.flow;
@@ -148,6 +135,9 @@ function play(dt, now) {
   g.dist += v * dt;
   g.next -= dt;
   if (g.next <= 0) { addRow(); g.next += set.gap / faster; }
+  // Call one row at a time: the next one, once the row before it has passed.
+  const ahead = g.rows.find(r => !r.judged);
+  if (ahead && !ahead.called && !g.waiting && ahead.d < v * set.gap / faster) { ahead.called = true; callLane(ahead.free); }
   for (const r of g.rows) {
     r.d -= v * dt;
     if (r.judged || r.d > 0) continue;
@@ -186,7 +176,28 @@ function waitForStart(now) {
 
 /* ---------- Sound ---------- */
 let audio = null;
-function wakeSound() { try { audio ??= new AudioContext(); audio.resume(); } catch {} }
+function wakeSound() {
+  // "playback" lets the voice be heard on an iPhone that is switched to silent.
+  try { if (!audio && navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  try { audio ??= new AudioContext(); audio.resume(); loadVoice(); } catch {}
+}
+/* Recorded words, not the browser's own speech: on iOS speechSynthesis can stop the camera (WebKit bug 218815). */
+const WORDS = ['left', 'center', 'right'];
+let words = null;
+function loadVoice() {
+  words ??= WORDS.map(async w => audio.decodeAudioData(await (await fetch('voice/' + w + '.mp3')).arrayBuffer()));
+  words.forEach(w => w.catch(() => { words = null; }));   // try again at the next tap
+}
+let speaking = null;
+async function callLane(lane) {
+  if (!own.data.voice || !words || audio.state !== 'running') return;
+  try {
+    const buffer = await words[lane];
+    speaking?.stop();
+    speaking = audio.createBufferSource();
+    speaking.buffer = buffer; speaking.connect(audio.destination); speaking.start();
+  } catch {}
+}
 function sound(kind) {
   if (!audio || audio.state !== 'running') return;
   const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime, star = kind === 'star';
@@ -212,6 +223,7 @@ function frameLoop(now) {
   const dt = Math.min(0.05, (now - lastDraw) / 1000); lastDraw = now; drawn++;
   if (!$('numbers').hidden) showNumbers(now);
   if (step === 'play') play(dt, now);
+  else if (step === 'edges') $('confirmEdge').disabled = !ballInView(now);
   else if (step === 'ready' || step === 'over') waitForStart(now);
   const dpr = Math.min(2, devicePixelRatio || 1);
   cw = stage.clientWidth; ch = stage.clientHeight;
@@ -233,7 +245,6 @@ function drawRing(now) {
   if (!W || !shown.pos || now - shown.seenAt > 600) return;
   const b = box(), x = b.x + flip(shown.pos.x + 0.5) * b.k, y = b.y + (shown.pos.y + 0.5) * b.k, r = Math.max(ch * 0.05, track.r * b.k + 8);
   circle(x, y, r, null, '#fff', 8); circle(x, y, r, null, '#ff2f8e', 5);
-  if (step === 'edges' && hold.part) arc(x, y, r + 14, hold.part);
 }
 function circle(x, y, r, fill, line, width) {
   ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
@@ -325,6 +336,12 @@ function drawRunner(x, y, u, run, lean) {
 }
 
 /* ---------- Controls ---------- */
+/* Should the sound setting ever get in the way of the camera, the camera wins. True if there was something to undo. */
+function plainAudio() {
+  if (navigator.audioSession?.type !== 'playback') return false;
+  navigator.audioSession.type = 'auto';
+  return true;
+}
 let starting = false;
 async function startCamera(deviceId) {
   if (starting) return;
@@ -333,11 +350,13 @@ async function startCamera(deviceId) {
   try {
     manual = false; edges = null;
     await openCamera({ deviceId, knownLabel: setup.data.camera, rate: setup.data.rate, menu: $('cam'), holder: stage, onFrame });
+    stream.getVideoTracks()[0].onmute = () => { if (!document.hidden && plainAudio()) startCamera($('cam').value); };
     track.pos = shown.pos = null;
     $('intro').hidden = true;
     keepAwake(); go('pick');
   } catch (e) {
     stopStream();
+    if (e.name !== 'NotAllowedError' && plainAudio()) { starting = false; return startCamera(deviceId); }
     if (e.name === 'OverconstrainedError') { setup.data.camera = ''; setup.save(); }
     $('error').textContent = cameraErrorText(e); $('error').hidden = false; $('intro').hidden = false; go('intro');
   } finally { starting = false; $('start').textContent = 'Start camera'; }
@@ -346,12 +365,32 @@ $('start').onclick = () => { wakeSound(); startCamera(); };
 $('manual').onclick = () => { wakeSound(); manual = true; $('intro').hidden = true; keepAwake(); go('ready'); };
 $('cam').onchange = e => { setup.data.camera = e.target.selectedOptions[0].dataset.label; setup.save(); startCamera(e.target.value); };
 $('toEdges').onclick = $('redo').onclick = () => go('edges');
+$('confirmEdge').onclick = confirmEdge;
 $('toPick').onclick = () => { edges = null; go('pick'); };
 $('showNumbers').onclick = e => { const on = $('numbers').hidden; $('numbers').hidden = !on; e.currentTarget.setAttribute('aria-pressed', on); };
 const speedButtons = [...$('speeds').children];
 const showSpeed = () => speedButtons.forEach(b => b.setAttribute('aria-pressed', b.dataset.speed === own.data.speed));
 speedButtons.forEach(b => b.onclick = () => { own.data.speed = b.dataset.speed; own.save(); showSpeed(); b.blur(); });
 showSpeed();
+const showVoice = () => { $('voice').textContent = own.data.voice ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', own.data.voice); };
+$('voice').onclick = e => { own.data.voice = !own.data.voice; own.save(); showVoice(); callLane(1); e.currentTarget.blur(); };
+showVoice();
+
+/* iPhones give web pages no full screen; there it works by opening the game from the Home Screen. */
+const page = document.documentElement, askFull = page.requestFullscreen || page.webkitRequestFullscreen;
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+function toggleFull(e) {
+  e.currentTarget.blur();
+  if (!askFull) $('fullHelp').showModal();
+  else if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else Promise.resolve(askFull.call(page)).catch(() => {});
+}
+for (const b of document.querySelectorAll('.full')) {
+  b.onclick = toggleFull;
+  if (navigator.standalone || matchMedia('(display-mode: standalone)').matches) b.remove();
+}
+for (const name of ['fullscreenchange', 'webkitfullscreenchange'])
+  document.addEventListener(name, () => document.querySelectorAll('.full').forEach(b => { b.textContent = isFull() ? 'Leave full screen' : 'Full screen'; }));
 $('stage').classList.toggle('mirror', setup.data.mirror);
 
 const startNow = () => { if (step === 'ready' || (step === 'over' && performance.now() - stepAt > 800)) go('play'); };
@@ -365,10 +404,13 @@ stage.addEventListener('click', e => {
 const point = e => { if (manual && step === 'play') setSteer(e.clientX / cw); };
 stage.addEventListener('pointermove', point); stage.addEventListener('pointerdown', point);
 addEventListener('keydown', e => {
-  if (e.target.closest?.('button, select') || step === 'intro') return;
+  if (e.target.closest?.('button, select') || step === 'intro' || $('fullHelp').open) return;
   const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
   if (way && manual) setSteer((clamp(steer.lane + way, 0, LANES - 1) + 0.5) / LANES);
-  else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); startNow(); }
+  else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); step === 'edges' ? confirmEdge() : startNow(); }
 });
-document.addEventListener('visibilitychange', () => resumeCamera(() => startCamera($('cam').value)));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) audio?.resume();
+  resumeCamera(() => startCamera($('cam').value));
+});
 requestAnimationFrame(frameLoop);

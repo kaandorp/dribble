@@ -5,6 +5,9 @@
 <title>Dribble lane runner</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dribble">
+<link rel="apple-touch-icon" href="icon.png">
 <style>
 :root{color-scheme:dark;--pitch:#1450a3;--deep:#0a2f66;--night:#061a38;--ball:#e4f222;--mark:#ff2f8e;--ink:#fff;--soft:#c9dbf5;
   --gap:clamp(8px,2.4vh,24px);--l:calc(var(--gap) + env(safe-area-inset-left));--r:calc(var(--gap) + env(safe-area-inset-right));--b:calc(var(--gap) + env(safe-area-inset-bottom));--t:calc(var(--gap) + env(safe-area-inset-top))}
@@ -44,6 +47,10 @@ h1{font-size:clamp(30px,9vh,60px);line-height:1.05;margin:0}
 #intro p{margin:0;max-width:48ch}
 #intro .main{min-width:220px;font-size:18px;min-height:52px}
 #error{background:var(--deep);padding:10px 14px;border-radius:8px}
+#confirmEdge{min-height:60px;padding:0 28px;font-size:20px}
+dialog{max-width:min(560px,92vw);max-height:92vh;overflow:auto;border:0;border-radius:14px;padding:18px 22px;background:var(--pitch);color:var(--ink)}
+dialog::backdrop{background:rgba(6,26,56,.75)}
+dialog h2{margin:0;font-size:22px}dialog p,dialog ol{margin:10px 0}dialog li{margin:6px 0}
 </style>
 </head>
 <body data-step="intro">
@@ -58,9 +65,12 @@ h1{font-size:clamp(30px,9vh,60px);line-height:1.05;margin:0}
     <div id="speeds" data-on="ready over" role="group" aria-label="Speed">
       <button type="button" data-speed="easy">Easy</button><button type="button" data-speed="normal">Normal</button><button type="button" data-speed="fast">Fast</button>
     </div>
+    <button id="confirmEdge" data-on="edges" class="main" type="button">This is the left edge</button>
+    <button id="voice" data-on="ready over" type="button">Voice on</button>
     <button id="toPick" data-on="edges ready over" data-cam type="button">Ball colour</button>
     <button id="redo" data-on="edges ready over" data-cam type="button">Set edges again</button>
     <button id="showNumbers" data-on="pick ready over" data-cam type="button" aria-pressed="false">Numbers</button>
+    <button class="full" data-on="pick edges ready over" type="button">Full screen</button>
   </div>
 </main>
 <section id="intro">
@@ -69,7 +79,15 @@ h1{font-size:clamp(30px,9vh,60px);line-height:1.05;margin:0}
   <p id="error" role="alert" hidden></p>
   <button id="start" class="main" type="button">Start camera</button>
   <button id="manual" type="button">Try it without a ball</button>
+  <button class="full" type="button">Full screen</button>
 </section>
+<dialog id="fullHelp">
+  <h2>Full screen on an iPhone</h2>
+  <p>Safari has no full screen button for games, but the Home Screen does the same:</p>
+  <ol><li>Tap the Share button in Safari. It can be behind the ••• button.</li><li>Choose “Add to Home Screen”. Leave “Open as Web App” on.</li><li>Open Dribble from your Home Screen. It has no bars around it.</li></ol>
+  <p>The first time you pick the ball and allow the camera again.</p>
+  <form method="dialog"><button class="main">OK</button></form>
+</dialog>
 
 <script src="../shared/tracker.js"></script>
 <script src="../shared/camera.js"></script>
